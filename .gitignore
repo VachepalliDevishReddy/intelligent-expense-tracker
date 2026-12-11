@@ -1,0 +1,16 @@
+# Local environment files and secrets
+/.env
+/backend/.env
+/frontend/.env
+**/.env
+
+# Installed dependencies
+node_modules/
+**/node_modules/
+
+# Generated frontend build
+/frontend/dist/
+
+# Logs
+*.log
+npm-debug.log*
