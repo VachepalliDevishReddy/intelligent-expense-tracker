@@ -1,5 +1,28 @@
 const Transaction = require("../models/Transaction");
+const mongoose = require("mongoose");
 const { categorizeDescription } = require("./aiController");
+
+const isValidObjectId = (id) => mongoose.Types.ObjectId.isValid(id);
+const isValidAmount = (amount) => Number.isFinite(Number(amount)) && Number(amount) > 0;
+const parseDate = (value) => {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const normalized = value.trim();
+  const calendarDate = normalized.match(/^(\d{4})-(\d{2})-(\d{2})(?:T.*)?$/);
+  if (calendarDate) {
+    const [, year, month, day] = calendarDate;
+    const parsedCalendarDate = new Date(`${year}-${month}-${day}T00:00:00.000Z`);
+    if (
+      Number.isNaN(parsedCalendarDate.getTime())
+      || parsedCalendarDate.getUTCFullYear() !== Number(year)
+      || parsedCalendarDate.getUTCMonth() !== Number(month) - 1
+      || parsedCalendarDate.getUTCDate() !== Number(day)
+    ) {
+      return null;
+    }
+  }
+  const date = new Date(normalized);
+  return Number.isNaN(date.getTime()) ? null : date;
+};
 
 // @desc    Get user transactions
 // @route   GET /api/transactions
@@ -15,21 +38,38 @@ exports.getTransactions = async (req, res) => {
 // @desc    Add new transaction
 // @route   POST /api/transactions
 exports.addTransaction = async (req, res) => {
-  const { title, amount, type, category, date } = req.body;
+  const { title, amount, type, category, date } = req.body || {};
+  if (typeof title !== "string" || !title.trim()) {
+    return res.status(400).json({ message: "Title is required" });
+  }
+  if (!isValidAmount(amount)) {
+    return res.status(400).json({ message: "Amount must be greater than zero" });
+  }
+  if (!["income", "expense"].includes(type)) {
+    return res.status(400).json({ message: "Type must be income or expense" });
+  }
+  if (typeof category !== "string" || !category.trim()) {
+    return res.status(400).json({ message: "Category is required" });
+  }
+  const parsedDate = date === undefined ? undefined : parseDate(date);
+  if (date !== undefined && !parsedDate) {
+    return res.status(400).json({ message: "Date is invalid" });
+  }
 
   try {
     const transaction = await Transaction.create({
       user: req.user.id,
-      title,
-      amount,
+      title: title.trim(),
+      amount: Number(amount),
       type,
-      category,
-      date,
+      category: category.trim(),
+      ...(parsedDate ? { date: parsedDate } : {}),
     });
 
     res.status(201).json(transaction);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    const status = error.name === "ValidationError" || error.name === "CastError" ? 400 : 500;
+    res.status(status).json({ message: error.message });
   }
 };
 
@@ -89,8 +129,8 @@ exports.importTransactions = async (req, res) => {
       return res.status(400).json({ message: `Row ${rowNumber} is missing an amount` });
     }
     const amount = Number(row.amount);
-    if (!Number.isFinite(amount)) {
-      return res.status(400).json({ message: `Row ${rowNumber} has an invalid amount` });
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return res.status(400).json({ message: `Row ${rowNumber} amount must be greater than zero` });
     }
 
     const type = typeof row.type === "string" ? row.type.trim().toLowerCase() : "";
@@ -112,9 +152,9 @@ exports.importTransactions = async (req, res) => {
     }
 
     let date;
-    if (row.date !== undefined && row.date !== null && String(row.date).trim()) {
-      date = new Date(row.date);
-      if (Number.isNaN(date.getTime())) {
+    if (Object.prototype.hasOwnProperty.call(row, "date")) {
+      date = parseDate(row.date);
+      if (!date) {
         return res.status(400).json({ message: `Row ${rowNumber} has an invalid date` });
       }
     }
@@ -125,6 +165,7 @@ exports.importTransactions = async (req, res) => {
       amount,
       type,
       category,
+      source: "csv_import",
       ...(date ? { date } : {}),
     });
   }
@@ -133,7 +174,7 @@ exports.importTransactions = async (req, res) => {
     const imported = await Transaction.insertMany(transactions, { ordered: true });
     res.status(201).json({ imported: imported.length, transactions: imported });
   } catch (error) {
-    const status = error.name === "ValidationError" ? 400 : 500;
+    const status = error.name === "ValidationError" || error.name === "CastError" ? 400 : 500;
     res.status(status).json({ message: error.message });
   }
 };
@@ -141,39 +182,44 @@ exports.importTransactions = async (req, res) => {
 // @desc    Update a user transaction
 // @route   PUT /api/transactions/:id
 exports.updateTransaction = async (req, res) => {
+  if (!isValidObjectId(req.params.id)) {
+    return res.status(400).json({ message: "Transaction ID is invalid" });
+  }
+
+  const body = req.body || {};
   const updates = {};
 
-  if (req.body.title !== undefined) {
-    if (typeof req.body.title !== "string" || !req.body.title.trim()) {
+  if (body.title !== undefined) {
+    if (typeof body.title !== "string" || !body.title.trim()) {
       return res.status(400).json({ message: "Title is required" });
     }
-    updates.title = req.body.title.trim();
+    updates.title = body.title.trim();
   }
 
-  if (req.body.amount !== undefined) {
-    if (!Number.isFinite(Number(req.body.amount))) {
-      return res.status(400).json({ message: "Amount must be a number" });
+  if (body.amount !== undefined) {
+    if (!isValidAmount(body.amount)) {
+      return res.status(400).json({ message: "Amount must be greater than zero" });
     }
-    updates.amount = Number(req.body.amount);
+    updates.amount = Number(body.amount);
   }
 
-  if (req.body.type !== undefined) {
-    if (!["income", "expense"].includes(req.body.type)) {
+  if (body.type !== undefined) {
+    if (!["income", "expense"].includes(body.type)) {
       return res.status(400).json({ message: "Type must be income or expense" });
     }
-    updates.type = req.body.type;
+    updates.type = body.type;
   }
 
-  if (req.body.category !== undefined) {
-    if (typeof req.body.category !== "string" || !req.body.category.trim()) {
+  if (body.category !== undefined) {
+    if (typeof body.category !== "string" || !body.category.trim()) {
       return res.status(400).json({ message: "Category is required" });
     }
-    updates.category = req.body.category.trim();
+    updates.category = body.category.trim();
   }
 
-  if (req.body.date !== undefined) {
-    const date = new Date(req.body.date);
-    if (Number.isNaN(date.getTime())) {
+  if (body.date !== undefined) {
+    const date = parseDate(body.date);
+    if (!date) {
       return res.status(400).json({ message: "Date is invalid" });
     }
     updates.date = date;
@@ -202,15 +248,15 @@ exports.updateTransaction = async (req, res) => {
 // @desc    Delete transaction
 // @route   DELETE /api/transactions/:id
 exports.deleteTransaction = async (req, res) => {
+  if (!isValidObjectId(req.params.id)) {
+    return res.status(400).json({ message: "Transaction ID is invalid" });
+  }
+
   try {
-    const transaction = await Transaction.findById(req.params.id);
+    const transaction = await Transaction.findOne({ _id: req.params.id, user: req.user.id });
 
     if (!transaction) {
       return res.status(404).json({ message: "Transaction not found" });
-    }
-
-    if (transaction.user.toString() !== req.user.id) {
-      return res.status(401).json({ message: "Not authorized" });
     }
 
     await transaction.deleteOne();

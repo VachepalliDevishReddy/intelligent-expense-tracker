@@ -1,12 +1,53 @@
 import { useEffect, useState, useMemo, useRef } from "react";
-import { ArrowDownLeft, ArrowUpRight, Download, FileUp, Pencil, Plus, Save, Search, Sparkles, Trash2, X } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, Download, FileUp, Pencil, Plus, Radio, Save, Search, Sparkles, Trash2, X } from "lucide-react";
 import Papa from "papaparse";
 import Sidebar from "../components/Sidebar";
 import Header from "../components/Header";
 import API from "../api";
 
+const SMS_TEST_PRESETS = [
+  {
+    id: "sbi-debit",
+    label: "Valid GPay / SBI debit",
+    sender: "SBIUPI",
+    body: "SBI: Your A/c XX1234 is debited for Rs.450.00 on 11-Dec-2026 for UPI payment to Swiggy. UTR: 623456789012.",
+  },
+  {
+    id: "upi-credit",
+    label: "Valid UPI credit",
+    sender: "HDFCBK",
+    body: "INR 2,500.00 credited to your A/c XX1234 via UPI from rahul.sharma@okhdfcbank. UPI Ref No: 723456789012.",
+  },
+  {
+    id: "otp",
+    label: "OTP SMS",
+    sender: "BANKXX",
+    body: "Your OTP 481209 for UPI is valid for 5 minutes. Do not share it. Rs.450 transaction.",
+  },
+  {
+    id: "failed",
+    label: "Failed payment",
+    sender: "SBIUPI",
+    body: "Your UPI payment of Rs.450.00 to Swiggy has failed due to insufficient balance. UTR: 823456789012.",
+  },
+  {
+    id: "collect-request",
+    label: "UPI collect request spam",
+    sender: "UPIAPP",
+    body: "Rahul has requested Rs.1,200.00 from you via UPI collect request. Approve to pay. UTR: 923456789012.",
+  },
+  {
+    id: "promotional-sender",
+    label: "Promotional sender ID",
+    sender: "BANK-P",
+    body: "Your account has a pre-approved loan offer. Rs.50,000 available. Apply now.",
+  },
+];
+
 export default function TransactionsPage() {
   const [transactions, setTransactions] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const [categoryError, setCategoryError] = useState("");
   const [search, setSearch] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("All");
   const [selectedType, setSelectedType] = useState("All");
@@ -29,6 +70,9 @@ export default function TransactionsPage() {
   const [csvSuccess, setCsvSuccess] = useState("");
   const [importing, setImporting] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [simulatorOpen, setSimulatorOpen] = useState(false);
+  const [simulatorResults, setSimulatorResults] = useState({});
+  const [simulatorRunning, setSimulatorRunning] = useState("");
   const categorizationRequest = useRef(0);
 
   const fetchTransactions = async () => {
@@ -44,6 +88,24 @@ export default function TransactionsPage() {
     API.get("/transactions")
       .then(({ data }) => setTransactions(data))
       .catch((err) => console.error("Failed to fetch transactions", err));
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    API.get("/categories")
+      .then(({ data }) => {
+        if (active) {
+          setCategories(data);
+          setCategoryError("");
+        }
+      })
+      .catch((err) => {
+        if (active) setCategoryError(err.response?.data?.message || err.message);
+      });
+
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -102,13 +164,17 @@ export default function TransactionsPage() {
           return;
         }
 
-        const rows = result.data.map((row) => ({
-          title: String(row.title ?? "").trim(),
-          amount: String(row.amount ?? "").trim(),
-          type: String(row.type ?? "").trim().toLowerCase(),
-          category: String(row.category ?? "").trim(),
-          date: String(row.date ?? "").trim(),
-        }));
+        const rows = result.data.map((row) => {
+          const transaction = {
+            title: String(row.title ?? "").trim(),
+            amount: String(row.amount ?? "").trim(),
+            type: String(row.type ?? "").trim().toLowerCase(),
+            category: String(row.category ?? "").trim(),
+          };
+          const date = String(row.date ?? "").trim();
+          if (date) transaction.date = date;
+          return transaction;
+        });
         if (rows.length === 0) {
           setCsvError("The selected CSV contains no transaction rows.");
           return;
@@ -163,6 +229,37 @@ export default function TransactionsPage() {
       fetchTransactions();
     } catch {
       alert("Failed to delete transaction");
+    }
+  };
+
+  const handleSimulatorRun = async (preset) => {
+    setSimulatorRunning(preset.id);
+    try {
+      const user = JSON.parse(localStorage.getItem("user") || "{}");
+      const { data } = await API.post("/sms/incoming", {
+        Body: preset.body,
+        From: user.phone || "simulator",
+        Sender: preset.sender,
+      });
+      setSimulatorResults((previous) => ({
+        ...previous,
+        [preset.id]: data.ignored
+          ? { status: "blocked", reason: data.reason }
+          : { status: "logged", reason: data.reason, transaction: data.transaction },
+      }));
+      if (!data.ignored && data.transaction) {
+        setTransactions((previous) => [data.transaction, ...previous]);
+      }
+    } catch (error) {
+      setSimulatorResults((previous) => ({
+        ...previous,
+        [preset.id]: {
+          status: "error",
+          reason: error.response?.data?.reason || error.response?.data?.message || error.message,
+        },
+      }));
+    } finally {
+      setSimulatorRunning("");
     }
   };
 
@@ -229,11 +326,16 @@ export default function TransactionsPage() {
     });
   }, [transactions, search, selectedCategory, selectedType]);
 
+  const categoryNames = useMemo(
+    () => [...new Set(["General", ...categories.map((category) => category.name), newTransaction.category])],
+    [categories, newTransaction.category]
+  );
+
   return (
-    <div className="flex min-h-screen bg-[#0b0d14] text-slate-200 font-sans">
+    <div className="flex min-h-screen flex-col bg-[#0b0d14] font-sans text-slate-200 md:flex-row">
       <Sidebar />
 
-      <main className="flex-1 p-6 overflow-y-auto">
+      <main className="min-w-0 flex-1 overflow-y-auto p-4 sm:p-6">
         <Header />
 
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
@@ -242,6 +344,14 @@ export default function TransactionsPage() {
             <p className="text-xs text-slate-400">View, search, and manage all your logged expenses and income.</p>
           </div>
           <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setSimulatorOpen(true)}
+              className="flex items-center gap-2 rounded-lg border border-indigo-500/40 bg-indigo-600/15 px-3 py-2 text-xs text-indigo-200 hover:bg-indigo-600/25"
+            >
+              <Radio size={14} />
+              Live UPI Auto-Detect Simulator
+            </button>
             <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-700 bg-[#181c27] px-3 py-2 text-xs text-slate-200 hover:bg-slate-800">
               <FileUp size={14} />
               Import CSV
@@ -334,15 +444,15 @@ export default function TransactionsPage() {
               <option value="expense">Expense</option>
               <option value="income">Income</option>
             </select>
-            <input
-              type="text"
+            <select
               value={newTransaction.category}
               onChange={(event) => setNewTransaction((current) => ({ ...current, category: event.target.value }))}
-              placeholder="Category"
               aria-label="Category"
               required
-              className="rounded-lg border border-slate-700/80 bg-[#181c27] px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
-            />
+              className="rounded-lg border border-slate-700/80 bg-[#181c27] px-3 py-2 text-xs text-white focus:border-indigo-500 focus:outline-none"
+            >
+              {categoryNames.map((name) => <option key={name} value={name}>{name}</option>)}
+            </select>
             <button
               type="submit"
               disabled={adding}
@@ -354,6 +464,7 @@ export default function TransactionsPage() {
         </form>
 
         {/* Filter and Search Toolbar */}
+        {categoryError && <p role="alert" className="mb-3 text-xs text-rose-400">Could not load categories: {categoryError}</p>}
         <div className="bg-[#12151e] p-4 rounded-xl border border-slate-800 mb-6 flex flex-col md:flex-row gap-3">
           <div className="relative flex-1">
             <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
@@ -373,12 +484,7 @@ export default function TransactionsPage() {
               className="bg-[#181c27] border border-slate-700/80 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500"
             >
               <option value="All">All Categories</option>
-              <option value="General">General</option>
-              <option value="Food & Dining">Food & Dining</option>
-              <option value="Shopping">Shopping</option>
-              <option value="Transport">Transport</option>
-              <option value="Bills & Utilities">Bills & Utilities</option>
-              <option value="Entertainment">Entertainment</option>
+              {categoryNames.map((name) => <option key={name} value={name}>{name}</option>)}
             </select>
 
             <select
@@ -634,6 +740,75 @@ export default function TransactionsPage() {
                   <FileUp size={14} />
                   {importing ? "Importing..." : `Import ${importPreview.rows.length} rows`}
                 </button>
+              </div>
+            </section>
+          </div>
+        )}
+
+        {simulatorOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+            <section
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="upi-simulator-title"
+              className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-xl border border-slate-800 bg-[#12151e] p-5 shadow-2xl sm:p-6"
+            >
+              <div className="mb-4 flex items-start justify-between gap-4">
+                <div>
+                  <h2 id="upi-simulator-title" className="text-lg font-semibold text-white">Live UPI Auto-Detect Simulator</h2>
+                  <p className="mt-1 text-xs text-slate-400">Run sample bank alerts through the authenticated SMS endpoint.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSimulatorOpen(false)}
+                  aria-label="Close UPI simulator"
+                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="space-y-3">
+                {SMS_TEST_PRESETS.map((preset) => {
+                  const result = simulatorResults[preset.id];
+                  return (
+                    <div key={preset.id} className="rounded-lg border border-slate-800 bg-[#181c27] p-3">
+                      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                        <div className="min-w-0 flex-1">
+                          <h3 className="text-xs font-semibold text-white">{preset.label}</h3>
+                          <p className="mt-1 break-words text-[11px] leading-relaxed text-slate-400">{preset.body}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleSimulatorRun(preset)}
+                          disabled={Boolean(simulatorRunning)}
+                          className="shrink-0 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                        >
+                          {simulatorRunning === preset.id ? "Checking..." : "Run test"}
+                        </button>
+                      </div>
+                      {result && (
+                        <p
+                          role="status"
+                          className={`mt-3 rounded-md border p-2 text-[11px] ${
+                            result.status === "logged"
+                              ? "border-emerald-500/20 bg-emerald-500/10 text-emerald-300"
+                              : result.status === "blocked"
+                                ? "border-amber-500/20 bg-amber-500/10 text-amber-200"
+                                : "border-rose-500/20 bg-rose-500/10 text-rose-300"
+                          }`}
+                        >
+                          {result.status === "logged" && result.transaction
+                            ? `Auto-logged ${result.transaction.title} · ₹${result.transaction.amount}. `
+                            : result.status === "blocked"
+                              ? "Blocked. "
+                              : "Request error. "}
+                          {result.reason}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </section>
           </div>

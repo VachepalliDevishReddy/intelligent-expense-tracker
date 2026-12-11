@@ -10,7 +10,7 @@ An expense-tracking web application for recording income and spending, organizin
 - **Budgets and categories:** persistent per-user category lists and monthly spending limits.
 - **AI categorization:** transaction descriptions are categorized and cleaned with Gemini when `GEMINI_API_KEY` is configured; deterministic merchant/keyword rules are used otherwise.
 - **Spending insights:** month-over-month expense change, current-month top category, budget overruns, and unusually large transaction flags.
-- **SMS ingestion:** a Twilio-compatible webhook can record an expense from an incoming SMS.
+- **UPI SMS ingestion:** authenticated bank/UPI alerts are screened for settled debit/credit transactions, deduplicated by UTR, categorized, and saved with their source message for review.
 - **CSV:** preview and import transaction rows, and download the authenticated user's transactions as CSV.
 - **Dashboard:** KPI cards, recent transactions, category charts, spending trends, and live insights.
 
@@ -26,7 +26,7 @@ An expense-tracking web application for recording income and spending, organizin
 | Database | MongoDB with Mongoose |
 | Authentication | JSON Web Tokens (`jsonwebtoken`), `bcryptjs` |
 | AI | Google GenAI SDK (`@google/genai`), optional Gemini API key |
-| SMS | Twilio-compatible inbound webhook |
+| SMS | Authenticated UPI/bank-alert webhook and parser |
 
 ## Architecture
 
@@ -40,13 +40,13 @@ An expense-tracking web application for recording income and spending, organizin
           | JWT in localStorage                               |
           |                                                   +------ optional ------> Gemini API
           |
-Twilio SMS webhook -- POST Body/From --> Express API /api/sms/incoming --> MongoDB
+SMS forwarder -- POST Body/From + shared secret --> Express API /api/sms/incoming --> UPI parser --> MongoDB
 ```
 
 ### Data models
 
 - **User:** name, unique email, hashed password, optional phone number.
-- **Transaction:** owner, title, amount, `income`/`expense` type, category, date.
+- **Transaction:** owner, title, positive amount, `income`/`expense` type, category, date, source, optional UTR/raw SMS, and review flag.
 - **Budget:** owner, category, spending limit; one budget per user/category.
 - **Category:** owner and name; category names are unique per user.
 
@@ -93,10 +93,11 @@ Edit `backend/.env` with local values:
 PORT=5000
 MONGO_URI=mongodb://127.0.0.1:27017/intelligent-expense-tracker
 JWT_SECRET=replace_with_a_long_random_secret
+WEBHOOK_SECRET=replace_with_a_long_random_webhook_secret
 GEMINI_API_KEY=
 ```
 
-`MONGO_URI` can instead point to an Atlas connection string. Keep real credentials out of source control; `backend/.env` is ignored by Git. Set `GEMINI_API_KEY` to enable Gemini categorization. Leave it empty to use deterministic rules.
+`MONGO_URI` can instead point to an Atlas connection string. Keep real credentials out of source control; `backend/.env` is ignored by Git. Set `GEMINI_API_KEY` to enable Gemini categorization. Leave it empty to use deterministic rules. Set `WEBHOOK_SECRET` to a long random value for authenticated SMS-forwarder requests.
 
 ### 2. Start MongoDB
 
@@ -124,17 +125,19 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:5173`. The frontend API client currently targets `http://localhost:5000/api`; update `frontend/src/api.js` if the API is hosted elsewhere.
+Open `http://localhost:5173`. The frontend API client targets `VITE_API_URL` when configured, or `http://localhost:5000/api` by default.
 
 ### 5. Optional: configure SMS ingestion
 
-Configure an inbound SMS webhook in Twilio to send `POST` requests to:
+Forward supported bank/UPI notifications as `POST` requests to:
 
 ```text
 https://<public-api-host>/api/sms/incoming
 ```
 
-For local development, expose the API through a secure tunnel. Send SMS text in the form `Merchant Amount [Category]`, for example `Swiggy 450 Food`. Add the sender's phone number to the account for matching. In non-production mode only, an unmatched sender falls back to the earliest user; production does not use this fallback. The webhook currently does not validate Twilio request signatures, so add signature validation before exposing it in production.
+For local development, expose the API through a secure tunnel. The endpoint accepts form-encoded or JSON `Body` and `From` fields. Authenticate with either the signed-in user's `Authorization: Bearer <JWT>` token, or `x-webhook-secret: <WEBHOOK_SECRET>` from a trusted mobile forwarder. Webhook-secret requests must include the account holder's phone number in `From`; unmatched senders are never assigned to another account. Configure a trusted forwarder to validate its upstream provider's signature and attach the shared secret. The endpoint returns JSON and does not implement Twilio's signature validation or TwiML responses.
+
+Only settled bank/UPI alerts with an INR amount, debit/credit indicator, and 12-digit UTR/UPI reference are auto-logged. OTPs, failed payments, collect requests, promotional/loan messages, and `-P` promotional sender IDs are ignored with a reason. Repeated UTRs for the same account are ignored. The transaction is saved with source `upi_sms`; uncertain categorization is marked for review. The Transactions page includes a simulator for testing these accepted and rejected cases.
 
 ## API reference
 
@@ -146,22 +149,22 @@ Base URL: `http://localhost:5000`. Protected endpoints require `Authorization: B
 | `POST` | `/api/auth/register` | No | Register with `{ name, email, password, phone? }`; returns user details and token |
 | `POST` | `/api/auth/login` | No | Login with `{ email, password }`; returns user details and token |
 | `GET` | `/api/transactions` | Yes | List the signed-in user's transactions, newest first |
-| `POST` | `/api/transactions` | Yes | Create `{ title, amount, type, category, date? }` |
+| `POST` | `/api/transactions` | Yes | Create `{ title, amount, type, category, date? }`; amount must be greater than zero |
 | `PUT` | `/api/transactions/:id` | Yes | Update owned transaction fields (`title`, `amount`, `type`, `category`, `date`) |
 | `DELETE` | `/api/transactions/:id` | Yes | Delete an owned transaction |
 | `GET` | `/api/transactions/export` | Yes | Download `transactions.csv` with `title,amount,type,category,date` headers |
-| `POST` | `/api/transactions/import` | Yes | Import up to 1,000 parsed rows as `{ "transactions": [...] }` or a raw array. Each row has `title`, `amount`, `type`, and optional `category`, `date`. Missing categories are auto-categorized. Returns `{ imported, transactions }`. |
+| `POST` | `/api/transactions/import` | Yes | Import up to 1,000 parsed rows as `{ "transactions": [...] }` or a raw array. Each row has `title`, positive `amount`, `type`, and optional `category`, `date`. Missing categories are auto-categorized. Imported transactions use source `csv_import`. Returns `{ imported, transactions }`. |
 | `GET` | `/api/budgets` | Yes | List the signed-in user's budgets |
 | `POST` | `/api/budgets` | Yes | Create `{ category, limit }` |
 | `PUT` | `/api/budgets/:id` | Yes | Update a budget's `category` and/or `limit` |
 | `DELETE` | `/api/budgets/:id` | Yes | Delete a budget |
 | `GET` | `/api/categories` | Yes | List the signed-in user's categories |
 | `POST` | `/api/categories` | Yes | Create `{ name }` |
-| `PUT` | `/api/categories/:id` | Yes | Rename a category; `General` cannot be renamed |
-| `DELETE` | `/api/categories/:id` | Yes | Delete a category; `General` cannot be deleted |
+| `PUT` | `/api/categories/:id` | Yes | Rename a category and update matching transaction/budget references; `General` cannot be renamed |
+| `DELETE` | `/api/categories/:id` | Yes | Reassign matching transactions and budgets to `Other`; `General` and the reserved `Other` category cannot be deleted |
 | `POST` | `/api/ai/categorize` | Yes | Accept `{ "title": "..." }` or `{ "description": "..." }`; returns `{ category, cleanTitle, confidence }` |
 | `POST` | `/api/ai/analyze` | Yes | Analyze the user's MongoDB transactions and budgets; returns month-over-month spend, top category, budget warnings, and anomaly flags |
-| `POST` | `/api/sms/incoming` | Twilio webhook | Accept Twilio form fields `From` and `Body`, then record an expense and return TwiML |
+| `POST` | `/api/sms/incoming` | JWT or `x-webhook-secret` | Parse and validate an Indian UPI/bank alert; return `{ ignored, reason }` for rejected/duplicate messages or the saved transaction for accepted alerts |
 
 Anomaly flags use a per-category historical median: a transaction is flagged when at least three expenses exist in that category and its amount is more than three times the median.
 

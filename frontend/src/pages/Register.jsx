@@ -122,7 +122,7 @@ export default function Register() {
         {/* Footer Link */}
         <p className="text-center text-xs text-slate-400 mt-6">
           Already have an account?{" "}
-          <Link to="/" className="text-indigo-400 hover:text-indigo-300 font-medium underline underline-offset-4">
+          <Link to="/login" className="text-indigo-400 hover:text-indigo-300 font-medium underline underline-offset-4">
             Login
           </Link>
         </p>

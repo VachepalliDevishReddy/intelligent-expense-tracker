@@ -1,5 +1,4 @@
 import { useEffect, useState, useMemo } from "react";
-import { useNavigate } from "react-router-dom";
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid } from "recharts";
 import { AlertCircle, Bot, Plus, Trash2 } from "lucide-react";
 import Sidebar from "../components/Sidebar";
@@ -9,28 +8,42 @@ import API from "../api";
 
 const COLORS = ["#3b82f6", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#ec4899"];
 const formatCurrency = (amount) => `₹${Number(amount || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
+const getMonthRange = (offset, now = new Date()) => ({
+  start: new Date(now.getFullYear(), now.getMonth() + offset, 1),
+  end: new Date(now.getFullYear(), now.getMonth() + offset + 1, 1),
+});
+
+const getTransactionTotals = (items) => items.reduce((totals, transaction) => {
+  const amount = Number(transaction.amount || 0);
+  if (transaction.type === "income") totals.income += amount;
+  if (transaction.type === "expense") totals.expenses += amount;
+  return totals;
+}, { income: 0, expenses: 0 });
+
+const getPercentChange = (current, previous) => (
+  previous === 0 ? null : Math.round(((current - previous) / Math.abs(previous)) * 1000) / 10
+);
 
 export default function Dashboard() {
   const [transactions, setTransactions] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const [categoryError, setCategoryError] = useState("");
   const [title, setTitle] = useState("");
   const [amount, setAmount] = useState("");
   const [type, setType] = useState("expense");
   const [category, setCategory] = useState("General");
+  const [period, setPeriod] = useState("thisMonth");
   const [aiInsights, setAiInsights] = useState(null);
   const [aiError, setAiError] = useState("");
   const [loadingAi, setLoadingAi] = useState(true);
   const [aiRefresh, setAiRefresh] = useState(0);
-  const navigate = useNavigate();
 
   const fetchTransactions = async () => {
     try {
       const { data } = await API.get("/transactions");
       setTransactions(data);
-    } catch (err) {
-      if (err.response?.status === 401) {
-        localStorage.removeItem("user");
-        navigate("/");
-      }
+    } catch (error) {
+      console.error("Failed to fetch transactions", error);
     }
   };
 
@@ -40,17 +53,32 @@ export default function Dashboard() {
       .then(({ data }) => {
         if (active) setTransactions(data);
       })
-      .catch((err) => {
-        if (active && err.response?.status === 401) {
-          localStorage.removeItem("user");
-          navigate("/");
-        }
+      .catch((error) => {
+        if (active) console.error("Failed to fetch transactions", error);
       });
 
     return () => {
       active = false;
     };
-  }, [navigate]);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    API.get("/categories")
+      .then(({ data }) => {
+        if (active) {
+          setCategories(data);
+          setCategoryError("");
+        }
+      })
+      .catch((error) => {
+        if (active) setCategoryError(error.response?.data?.message || error.message);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleAdd = async (e) => {
     e.preventDefault();
@@ -104,16 +132,51 @@ export default function Dashboard() {
     };
   }, [transactions, aiRefresh]);
 
-  const totalIncome = transactions
-    .filter((t) => t.type === "income")
-    .reduce((sum, t) => sum + Number(t.amount), 0);
+  const dashboardTransactions = useMemo(() => {
+    if (period === "allTime") return transactions;
+    const now = new Date();
+    const range = getMonthRange(period === "lastMonth" ? -1 : 0, now);
+    return transactions.filter((transaction) => {
+      const date = new Date(transaction.date);
+      return !Number.isNaN(date.getTime()) && date >= range.start && date < range.end;
+    });
+  }, [transactions, period]);
 
-  const totalExpenses = transactions
-    .filter((t) => t.type === "expense")
-    .reduce((sum, t) => sum + Number(t.amount), 0);
+  const { income: totalIncome, expenses: totalExpenses } = useMemo(
+    () => getTransactionTotals(dashboardTransactions),
+    [dashboardTransactions]
+  );
+
+  const monthOverMonthChanges = useMemo(() => {
+    const now = new Date();
+    const currentRange = getMonthRange(0, now);
+    const previousRange = getMonthRange(-1, now);
+    const currentTotals = getTransactionTotals(transactions.filter((transaction) => {
+      const date = new Date(transaction.date);
+      return !Number.isNaN(date.getTime()) && date >= currentRange.start && date < currentRange.end;
+    }));
+    const previousTotals = getTransactionTotals(transactions.filter((transaction) => {
+      const date = new Date(transaction.date);
+      return !Number.isNaN(date.getTime()) && date >= previousRange.start && date < previousRange.end;
+    }));
+    const currentSavings = Math.max(currentTotals.income - currentTotals.expenses, 0);
+    const previousSavings = Math.max(previousTotals.income - previousTotals.expenses, 0);
+
+    return {
+      balance: getPercentChange(currentTotals.income - currentTotals.expenses, previousTotals.income - previousTotals.expenses),
+      income: getPercentChange(currentTotals.income, previousTotals.income),
+      expenses: getPercentChange(currentTotals.expenses, previousTotals.expenses),
+      savings: getPercentChange(currentSavings, previousSavings),
+    };
+  }, [transactions]);
+
+  const categoryNames = useMemo(
+    () => [...new Set(["General", ...categories.map((item) => item.name), category])],
+    [categories, category]
+  );
 
   const categoryData = useMemo(() => {
-    return transactions
+    return dashboardTransactions
       .filter((t) => t.type === "expense")
       .reduce((acc, curr) => {
         const existing = acc.find((item) => item.name === (curr.category || "General"));
@@ -124,28 +187,72 @@ export default function Dashboard() {
         }
         return acc;
       }, []);
-  }, [transactions]);
+  }, [dashboardTransactions]);
 
-  // Compute dynamic spending trend array from recorded transactions
   const trendData = useMemo(() => {
-    if (transactions.length === 0) return [{ day: "Start", amount: 0 }];
-    return transactions.slice(-7).map((t, idx) => ({
-      day: t.title || `Item ${idx + 1}`,
-      amount: Number(t.amount),
-    }));
-  }, [transactions]);
+    const now = new Date();
+    let end = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    if (period === "lastMonth") {
+      end = new Date(now.getFullYear(), now.getMonth(), 0);
+    }
+
+    let start = new Date(end);
+    start.setDate(start.getDate() - 13);
+    if (period === "thisMonth") {
+      start = new Date(Math.max(start.getTime(), new Date(now.getFullYear(), now.getMonth(), 1).getTime()));
+    } else if (period === "lastMonth") {
+      start = new Date(Math.max(start.getTime(), new Date(now.getFullYear(), now.getMonth() - 1, 1).getTime()));
+    }
+
+    const dailyTotals = new Map();
+    for (let day = new Date(start); day <= end; day.setDate(day.getDate() + 1)) {
+      const key = `${day.getFullYear()}-${day.getMonth()}-${day.getDate()}`;
+      dailyTotals.set(key, 0);
+    }
+
+    dashboardTransactions.forEach((transaction) => {
+      if (transaction.type !== "expense") return;
+      const date = new Date(transaction.date);
+      if (Number.isNaN(date.getTime())) return;
+      const key = `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+      if (dailyTotals.has(key)) {
+        dailyTotals.set(key, dailyTotals.get(key) + Number(transaction.amount || 0));
+      }
+    });
+
+    return Array.from(dailyTotals, ([key, dailyAmount]) => {
+      const [year, month, day] = key.split("-").map(Number);
+      return {
+        day: new Date(year, month, day).toLocaleDateString("en-IN", { day: "numeric", month: "short" }),
+        amount: dailyAmount,
+      };
+    });
+  }, [dashboardTransactions, period]);
+
+  const latestTransaction = useMemo(() => transactions.reduce((latest, transaction) => {
+    if (!latest) return transaction;
+    return new Date(transaction.date) > new Date(latest.date) ? transaction : latest;
+  }, null), [transactions]);
   const budgetWarnings = aiInsights?.budgetWarnings || [];
   const anomalies = aiInsights?.anomalies || [];
   const needsReviewCount = budgetWarnings.length + anomalies.length;
 
   return (
-    <div className="flex min-h-screen bg-[#0b0d14] text-slate-200 font-sans">
+    <div className="flex min-h-screen flex-col bg-[#0b0d14] font-sans text-slate-200 md:flex-row">
       <Sidebar />
 
-      <main className="flex-1 p-6 overflow-y-auto">
-        <Header />
+      <main className="min-w-0 flex-1 overflow-y-auto p-4 sm:p-6">
+        <Header
+          latestTransaction={latestTransaction}
+          period={period}
+          onPeriodChange={setPeriod}
+        />
         
-        <KPICards totalIncome={totalIncome} totalExpenses={totalExpenses} />
+        <KPICards
+          totalIncome={totalIncome}
+          totalExpenses={totalExpenses}
+          changes={monthOverMonthChanges}
+        />
 
         {/* Form Container */}
         <div className="bg-[#12151e] p-4 rounded-xl border border-slate-800 mb-6">
@@ -182,12 +289,7 @@ export default function Dashboard() {
               onChange={(e) => setCategory(e.target.value)}
               className="bg-[#181c27] border border-slate-700/80 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500"
             >
-              <option value="General">General</option>
-              <option value="Food & Dining">Food & Dining</option>
-              <option value="Shopping">Shopping</option>
-              <option value="Transport">Transport</option>
-              <option value="Bills & Utilities">Bills & Utilities</option>
-              <option value="Entertainment">Entertainment</option>
+              {categoryNames.map((name) => <option key={name} value={name}>{name}</option>)}
             </select>
             <button
               type="submit"
@@ -196,6 +298,7 @@ export default function Dashboard() {
               <Plus size={14} /> Add Item
             </button>
           </form>
+          {categoryError && <p role="alert" className="mt-2 text-xs text-rose-400">Could not load categories: {categoryError}</p>}
         </div>
 
         {/* Charts & AI Insights Grid */}

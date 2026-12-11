@@ -99,10 +99,10 @@ export default function BudgetsPage() {
   };
 
   return (
-    <div className="flex min-h-screen bg-[#0b0d14] text-slate-200 font-sans">
+    <div className="flex min-h-screen flex-col bg-[#0b0d14] font-sans text-slate-200 md:flex-row">
       <Sidebar />
 
-      <main className="flex-1 p-6 overflow-y-auto">
+      <main className="min-w-0 flex-1 overflow-y-auto p-4 sm:p-6">
         <Header />
 
         <div className="mb-6">
