@@ -2,6 +2,7 @@ import { useEffect, useState, useMemo } from "react";
 import { AlertCircle, CheckCircle2, Plus, Trash2, TrendingUp } from "lucide-react";
 import Sidebar from "../components/Sidebar";
 import Header from "../components/Header";
+import CurrencyAmount from "../components/CurrencyAmount";
 import API from "../api";
 
 // Default budget limits per category
@@ -170,15 +171,15 @@ export default function BudgetsPage() {
                   </div>
 
                   <div className="flex items-baseline justify-between mt-3 mb-1">
-                    <span className="text-xs text-slate-400">Spent: ₹{spent}</span>
-                    <span className="text-xs font-semibold text-slate-300">{percentage}%</span>
+                    <span className="text-xs text-slate-400">Spent: <CurrencyAmount amount={spent} /></span>
+                    <span className="tabular-nums text-xs font-semibold text-slate-300">{percentage}%</span>
                   </div>
 
                   {/* Progress Bar */}
                   <div className="w-full h-2 bg-[#181c27] rounded-full overflow-hidden border border-slate-800 mb-4">
                     <div
                       className={`h-full transition-all duration-300 ${
-                        isOver ? "bg-rose-500" : isWarning ? "bg-amber-500" : "bg-indigo-500"
+                        isOver ? "bg-rose-500" : isWarning ? "bg-amber-500" : "bg-emerald-500"
                       }`}
                       style={{ width: `${percentage}%` }}
                     />
@@ -190,7 +191,7 @@ export default function BudgetsPage() {
                   <span className="text-slate-500 text-[11px]">Monthly Limit:</span>
                   <div className="flex items-center gap-2">
                     <div className="flex items-center gap-1">
-                      <span className="text-slate-400">₹</span>
+                      <span className="text-[0.8em] text-slate-400">₹</span>
                       <input
                         type="number"
                         min="0"
@@ -198,7 +199,7 @@ export default function BudgetsPage() {
                         value={item.limit}
                         onChange={(event) => handleLimitChange(item._id, event.target.value)}
                         onBlur={() => handleLimitSave(item)}
-                        className="w-20 bg-[#181c27] border border-slate-700/80 rounded px-2 py-1 text-xs text-white text-right focus:outline-none focus:border-indigo-500"
+                        className="w-20 bg-[#181c27] border border-slate-700/80 rounded px-2 py-1 text-xs tabular-nums text-white text-right focus:outline-none focus:border-indigo-500"
                       />
                     </div>
                     <button

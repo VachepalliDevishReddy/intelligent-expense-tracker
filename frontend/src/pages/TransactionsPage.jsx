@@ -1,8 +1,10 @@
 import { useEffect, useState, useMemo, useRef } from "react";
-import { ArrowDownLeft, ArrowUpRight, Download, FileUp, Pencil, Plus, Radio, Save, Search, Sparkles, Trash2, X } from "lucide-react";
+import { useSearchParams } from "react-router-dom";
+import { AlertCircle, ArrowDownLeft, ArrowUpRight, Download, FileUp, Pencil, Plus, Radio, Save, Search, Sparkles, Trash2, X } from "lucide-react";
 import Papa from "papaparse";
 import Sidebar from "../components/Sidebar";
 import Header from "../components/Header";
+import CurrencyAmount from "../components/CurrencyAmount";
 import API from "../api";
 
 const SMS_TEST_PRESETS = [
@@ -51,6 +53,11 @@ export default function TransactionsPage() {
   const [search, setSearch] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("All");
   const [selectedType, setSelectedType] = useState("All");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const needsReviewOnly = searchParams.get("needsReview") === "true";
+  const [selectedTransaction, setSelectedTransaction] = useState(null);
+  const [updatingCategory, setUpdatingCategory] = useState(false);
+  const [drawerError, setDrawerError] = useState("");
   const [editingTransaction, setEditingTransaction] = useState(null);
   const [editError, setEditError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -317,18 +324,39 @@ export default function TransactionsPage() {
     }
   };
 
+  const handleCategoryUpdate = async (category) => {
+    if (!selectedTransaction || (category === selectedTransaction.category && !selectedTransaction.needsReview)) return;
+    setUpdatingCategory(true);
+    setDrawerError("");
+    try {
+      const { data } = await API.put(`/transactions/${selectedTransaction._id}`, {
+        category,
+        needsReview: false,
+      });
+      setTransactions((prev) => prev.map((transaction) => (
+        transaction._id === data._id ? data : transaction
+      )));
+      setSelectedTransaction(data);
+    } catch (err) {
+      setDrawerError(err.response?.data?.message || err.message);
+    } finally {
+      setUpdatingCategory(false);
+    }
+  };
+
   const filteredTransactions = useMemo(() => {
     return transactions.filter((t) => {
       const matchesSearch = t.title.toLowerCase().includes(search.toLowerCase());
       const matchesCategory = selectedCategory === "All" || (t.category || "General") === selectedCategory;
       const matchesType = selectedType === "All" || t.type === selectedType;
-      return matchesSearch && matchesCategory && matchesType;
+      const matchesReview = !needsReviewOnly || t.needsReview;
+      return matchesSearch && matchesCategory && matchesType && matchesReview;
     });
-  }, [transactions, search, selectedCategory, selectedType]);
+  }, [transactions, search, selectedCategory, selectedType, needsReviewOnly]);
 
   const categoryNames = useMemo(
-    () => [...new Set(["General", ...categories.map((category) => category.name), newTransaction.category])],
-    [categories, newTransaction.category]
+    () => [...new Set(["General", ...categories.map((category) => category.name), newTransaction.category, selectedTransaction?.category || "General"])],
+    [categories, newTransaction.category, selectedTransaction?.category]
   );
 
   return (
@@ -477,7 +505,26 @@ export default function TransactionsPage() {
             />
           </div>
 
-          <div className="flex gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setSearchParams((current) => {
+                const next = new URLSearchParams(current);
+                if (needsReviewOnly) next.delete("needsReview");
+                else next.set("needsReview", "true");
+                return next;
+              })}
+              aria-pressed={needsReviewOnly}
+              className={`flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition ${
+                needsReviewOnly
+                  ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                  : "border-slate-700 bg-[#181c27] text-slate-300 hover:border-amber-500/30 hover:text-amber-300"
+              }`}
+            >
+              <AlertCircle size={13} />
+              Needs Review
+              <span className="tabular-nums">({transactions.filter((transaction) => transaction.needsReview).length})</span>
+            </button>
             <select
               value={selectedCategory}
               onChange={(e) => setSelectedCategory(e.target.value)}
@@ -516,7 +563,20 @@ export default function TransactionsPage() {
               {filteredTransactions.map((t) => (
                 <div
                   key={t._id}
-                  className="flex items-center justify-between p-4 hover:bg-[#181c27]/50 transition text-xs"
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => {
+                    setSelectedTransaction(t);
+                    setDrawerError("");
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      setSelectedTransaction(t);
+                      setDrawerError("");
+                    }
+                  }}
+                  className="flex cursor-pointer items-center justify-between p-4 text-xs transition hover:bg-[#181c27]/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500"
                 >
                   <div className="flex items-center gap-3">
                     <div
@@ -530,22 +590,41 @@ export default function TransactionsPage() {
                     </div>
                     <div>
                       <p className="font-semibold text-white">{t.title}</p>
-                      <span className="text-[10px] text-slate-400 bg-slate-800 px-2 py-0.5 rounded border border-slate-700/50">
-                        {t.category || "General"}
-                      </span>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                        <span className="rounded border border-slate-700/50 bg-slate-800 px-2 py-0.5 text-[10px] text-slate-400">
+                          {t.category || "General"}
+                        </span>
+                        <span className={`rounded border px-2 py-0.5 text-[10px] ${
+                          t.source === "upi_sms"
+                            ? "border-indigo-500/25 bg-indigo-500/10 text-indigo-300"
+                            : t.source === "csv_import"
+                              ? "border-slate-600/70 bg-slate-700/40 text-slate-300"
+                              : "border-slate-700 bg-slate-800/60 text-slate-400"
+                        }`}>
+                          {t.source === "upi_sms" ? "UPI Auto" : t.source === "csv_import" ? "CSV" : "Manual"}
+                        </span>
+                        {t.needsReview && (
+                          <span className="flex items-center gap-1 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] text-amber-300">
+                            <AlertCircle size={10} /> Needs Review
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </div>
 
                   <div className="flex items-center gap-6">
                     <span
-                      className={`font-bold text-sm ${
+                      className={`tabular-nums font-bold text-sm ${
                         t.type === "income" ? "text-emerald-400" : "text-rose-400"
                       }`}
                     >
-                      {t.type === "income" ? "+" : "-"}₹{t.amount}
+                      {t.type === "income" ? "+" : "-"}<CurrencyAmount amount={t.amount} />
                     </span>
                     <button
-                      onClick={() => handleEdit(t)}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        handleEdit(t);
+                      }}
                       className="text-slate-500 hover:text-indigo-400 p-1.5 rounded-lg hover:bg-slate-800 transition cursor-pointer"
                       title="Edit transaction"
                       aria-label={`Edit ${t.title}`}
@@ -553,7 +632,10 @@ export default function TransactionsPage() {
                       <Pencil size={16} />
                     </button>
                     <button
-                      onClick={() => handleDelete(t._id)}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        handleDelete(t._id);
+                      }}
                       className="text-slate-500 hover:text-rose-400 p-1.5 rounded-lg hover:bg-slate-800 transition cursor-pointer"
                       title="Delete"
                     >
@@ -565,6 +647,108 @@ export default function TransactionsPage() {
             </div>
           )}
         </div>
+
+        {selectedTransaction && (
+          <div
+            className="fixed inset-0 z-40 bg-black/60"
+            onClick={() => setSelectedTransaction(null)}
+          >
+            <section
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="transaction-detail-title"
+              onClick={(event) => event.stopPropagation()}
+              className="absolute inset-y-0 right-0 flex w-full max-w-lg flex-col border-l border-slate-700/80 bg-[#11151f] shadow-2xl"
+            >
+              <div className="flex items-start justify-between border-b border-slate-800 px-5 py-5 sm:px-6">
+                <div className="min-w-0 pr-4">
+                  <p className="mb-1 text-[11px] font-medium uppercase tracking-wide text-slate-500">Transaction details</p>
+                  <h2 id="transaction-detail-title" className="break-words text-lg font-semibold text-white">
+                    {selectedTransaction.title}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedTransaction(null)}
+                  aria-label="Close transaction details"
+                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="flex-1 space-y-6 overflow-y-auto p-5 sm:p-6">
+                <div className="rounded-xl border border-slate-700/70 bg-[#171c28] p-4">
+                  <p className="text-xs text-slate-400">Amount</p>
+                  <p className={`mt-1 text-2xl font-semibold ${
+                    selectedTransaction.type === "income" ? "text-emerald-400" : "text-rose-400"
+                  }`}>
+                    <span className="tabular-nums">
+                      {selectedTransaction.type === "income" ? "+" : "-"}
+                      <CurrencyAmount amount={selectedTransaction.amount} />
+                    </span>
+                  </p>
+                  <p className="mt-2 text-xs text-slate-400">
+                    {selectedTransaction.date
+                      ? new Date(selectedTransaction.date).toLocaleDateString("en-IN", {
+                        day: "numeric",
+                        month: "long",
+                        year: "numeric",
+                      })
+                      : "Date unavailable"}
+                  </p>
+                </div>
+
+                {drawerError && <p role="alert" className="text-xs text-rose-400">{drawerError}</p>}
+
+                <label className="grid gap-2 text-xs font-medium text-slate-300">
+                  Category
+                  <select
+                    value={selectedTransaction.category || "General"}
+                    onChange={(event) => handleCategoryUpdate(event.target.value)}
+                    disabled={updatingCategory}
+                    className="rounded-lg border border-slate-700 bg-[#181c27] px-3 py-2.5 text-sm text-white focus:border-indigo-500 focus:outline-none disabled:opacity-60"
+                  >
+                    {categoryNames.map((name) => <option key={name} value={name}>{name}</option>)}
+                  </select>
+                  {updatingCategory && <span className="text-[11px] text-slate-500">Saving category...</span>}
+                </label>
+
+                <div className="grid gap-2 text-xs">
+                  <span className="font-medium text-slate-300">Source</span>
+                  <span className="w-fit rounded border border-slate-700 bg-slate-800/70 px-2.5 py-1 text-slate-300">
+                    {selectedTransaction.source === "upi_sms"
+                      ? "UPI Auto"
+                      : selectedTransaction.source === "csv_import" ? "CSV" : "Manual"}
+                  </span>
+                  {selectedTransaction.needsReview && (
+                    <span className="flex w-fit items-center gap-1 rounded border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-amber-300">
+                      <AlertCircle size={12} /> Needs Review
+                    </span>
+                  )}
+                </div>
+
+                {selectedTransaction.utr && (
+                  <div className="grid gap-2 text-xs">
+                    <span className="font-medium text-slate-300">UPI reference (UTR)</span>
+                    <span className="w-fit rounded-lg border border-slate-800 bg-[#171c28] px-3 py-2 font-mono tabular-nums tracking-wide text-slate-200">
+                      {selectedTransaction.utr}
+                    </span>
+                  </div>
+                )}
+
+                {selectedTransaction.rawMessage && (
+                  <div className="grid gap-2 text-xs">
+                    <span className="font-medium text-slate-300">Original SMS</span>
+                    <p className="whitespace-pre-wrap break-words rounded-lg border border-slate-800 bg-[#171c28] p-3 text-[11px] leading-relaxed text-slate-400">
+                      {selectedTransaction.rawMessage}
+                    </p>
+                  </div>
+                )}
+              </div>
+            </section>
+          </div>
+        )}
 
         {editingTransaction && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
@@ -608,7 +792,7 @@ export default function TransactionsPage() {
                     value={editingTransaction.amount}
                     onChange={(event) => setEditingTransaction({ ...editingTransaction, amount: event.target.value })}
                     required
-                    className="rounded-lg border border-slate-700/80 bg-[#181c27] px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
+                    className="rounded-lg border border-slate-700/80 bg-[#181c27] px-3 py-2 text-sm tabular-nums text-white focus:border-indigo-500 focus:outline-none"
                   />
                 </label>
 
@@ -708,7 +892,7 @@ export default function TransactionsPage() {
                     {importPreview.rows.slice(0, 10).map((row, index) => (
                       <tr key={`${row.title}-${index}`} className="text-slate-200">
                         <td className="max-w-56 truncate px-3 py-2">{row.title || "—"}</td>
-                        <td className="px-3 py-2">{row.amount || "—"}</td>
+                        <td className="px-3 py-2 tabular-nums">{row.amount || "—"}</td>
                         <td className="px-3 py-2">{row.type || "—"}</td>
                         <td className="px-3 py-2">{row.category || "Auto-categorize"}</td>
                         <td className="px-3 py-2">{row.date || "Today"}</td>
@@ -799,7 +983,7 @@ export default function TransactionsPage() {
                           }`}
                         >
                           {result.status === "logged" && result.transaction
-                            ? `Auto-logged ${result.transaction.title} · ₹${result.transaction.amount}. `
+                            ? <>Auto-logged {result.transaction.title} · <CurrencyAmount amount={result.transaction.amount} />. </>
                             : result.status === "blocked"
                               ? "Blocked. "
                               : "Request error. "}

@@ -4,10 +4,10 @@ import { AlertCircle, Bot, Plus, Trash2 } from "lucide-react";
 import Sidebar from "../components/Sidebar";
 import Header from "../components/Header";
 import KPICards from "../components/KPICards";
+import CurrencyAmount from "../components/CurrencyAmount";
 import API from "../api";
 
 const COLORS = ["#3b82f6", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#ec4899"];
-const formatCurrency = (amount) => `₹${Number(amount || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
 const getMonthRange = (offset, now = new Date()) => ({
   start: new Date(now.getFullYear(), now.getMonth() + offset, 1),
   end: new Date(now.getFullYear(), now.getMonth() + offset + 1, 1),
@@ -236,6 +236,8 @@ export default function Dashboard() {
   const budgetWarnings = aiInsights?.budgetWarnings || [];
   const anomalies = aiInsights?.anomalies || [];
   const needsReviewCount = budgetWarnings.length + anomalies.length;
+  const upiTransactions = transactions.filter((transaction) => transaction.source === "upi_sms");
+  const upiNeedsReviewCount = upiTransactions.filter((transaction) => transaction.needsReview).length;
 
   return (
     <div className="flex min-h-screen flex-col bg-[#0b0d14] font-sans text-slate-200 md:flex-row">
@@ -252,6 +254,8 @@ export default function Dashboard() {
           totalIncome={totalIncome}
           totalExpenses={totalExpenses}
           changes={monthOverMonthChanges}
+          upiCapturedCount={upiTransactions.length}
+          upiNeedsReviewCount={upiNeedsReviewCount}
         />
 
         {/* Form Container */}
@@ -303,7 +307,7 @@ export default function Dashboard() {
 
         {/* Charts & AI Insights Grid */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
-          <div className="bg-[#12151e] p-4 rounded-xl border border-slate-800 flex flex-col justify-between">
+          <div className="bg-[#12151e] p-4 rounded-xl border border-slate-700/70 flex flex-col justify-between">
             <h3 className="text-sm font-semibold text-white mb-2">Spending by Category</h3>
             {categoryData.length > 0 ? (
               <div className="h-52 relative">
@@ -322,12 +326,17 @@ export default function Dashboard() {
                         <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
                       ))}
                     </Pie>
-                    <Tooltip formatter={(val) => `₹${val}`} contentStyle={{ background: '#181c27', borderColor: '#334155', borderRadius: '8px', fontSize: '12px' }} />
+                    <Tooltip
+                      formatter={(value) => [<CurrencyAmount key="spend" amount={value} />, "Spend"]}
+                      contentStyle={{ background: "#111827", border: "1px solid #334155", borderRadius: "10px", fontSize: "12px", boxShadow: "0 12px 30px rgb(0 0 0 / 0.3)" }}
+                      labelStyle={{ color: "#cbd5e1", marginBottom: "4px" }}
+                      itemStyle={{ color: "#e2e8f0" }}
+                    />
                   </PieChart>
                 </ResponsiveContainer>
                 <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
                   <span className="text-xs text-slate-400">Total</span>
-                  <span className="text-sm font-bold text-white">₹{totalExpenses}</span>
+                  <CurrencyAmount amount={totalExpenses} className="text-sm font-bold text-white" />
                 </div>
               </div>
             ) : (
@@ -337,7 +346,7 @@ export default function Dashboard() {
             )}
           </div>
 
-          <div className="bg-[#12151e] p-4 rounded-xl border border-slate-800 flex flex-col justify-between">
+          <div className="bg-[#12151e] p-4 rounded-xl border border-slate-700/70 flex flex-col justify-between">
             <h3 className="text-sm font-semibold text-white mb-2">Spending Trend</h3>
             <div className="h-52">
               <ResponsiveContainer width="100%" height="100%">
@@ -345,14 +354,19 @@ export default function Dashboard() {
                   <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                   <XAxis dataKey="day" stroke="#64748b" fontSize={10} />
                   <YAxis stroke="#64748b" fontSize={10} />
-                  <Tooltip contentStyle={{ background: '#181c27', borderColor: '#334155', borderRadius: '8px', fontSize: '12px' }} />
-                  <Line type="monotone" dataKey="amount" stroke="#6366f1" strokeWidth={3} dot={{ fill: '#818cf8', r: 4 }} />
+                  <Tooltip
+                    formatter={(value) => [<CurrencyAmount key="spend" amount={value} />, "Spend"]}
+                    contentStyle={{ background: "#111827", border: "1px solid #334155", borderRadius: "10px", fontSize: "12px", boxShadow: "0 12px 30px rgb(0 0 0 / 0.3)" }}
+                    labelStyle={{ color: "#cbd5e1", marginBottom: "4px" }}
+                    itemStyle={{ color: "#e2e8f0" }}
+                  />
+                  <Line type="monotone" dataKey="amount" stroke="#6366f1" strokeWidth={2.5} dot={false} activeDot={{ fill: "#a5b4fc", stroke: "#111827", strokeWidth: 2, r: 5 }} />
                 </LineChart>
               </ResponsiveContainer>
             </div>
           </div>
 
-          <div className="bg-[#12151e] p-4 rounded-xl border border-slate-800 flex flex-col justify-between">
+          <div className="bg-[#111827] p-4 rounded-xl border border-slate-700/70 shadow-lg shadow-black/10 flex flex-col justify-between">
             <div>
               <div className="flex items-center justify-between mb-3">
                 <h3 className="text-sm font-semibold text-white flex items-center gap-2">
@@ -369,25 +383,25 @@ export default function Dashboard() {
 
               {aiInsights ? (
                 <div className="space-y-3">
-                  <p className="rounded-lg border border-indigo-500/20 bg-[#181c27] p-3 text-xs leading-relaxed text-indigo-200">
+                  <p className="rounded-lg border border-indigo-400/20 bg-indigo-500/[0.08] p-3 text-xs leading-relaxed text-indigo-100">
                     {aiInsights.insight}
                   </p>
                   <div className="grid grid-cols-2 gap-2 text-[10px]">
                     <div className="rounded-lg bg-[#181c27] p-2">
                       <p className="text-slate-400">This month</p>
-                      <p className="mt-1 font-semibold text-white">{formatCurrency(aiInsights.monthOverMonth.currentMonthSpend)}</p>
+                      <p className="mt-1 font-semibold text-white"><CurrencyAmount amount={aiInsights.monthOverMonth.currentMonthSpend} /></p>
                     </div>
                     <div className="rounded-lg bg-[#181c27] p-2">
                       <p className="text-slate-400">Last month</p>
-                      <p className="mt-1 font-semibold text-white">{formatCurrency(aiInsights.monthOverMonth.previousMonthSpend)}</p>
+                      <p className="mt-1 font-semibold text-white"><CurrencyAmount amount={aiInsights.monthOverMonth.previousMonthSpend} /></p>
                     </div>
                   </div>
                   <p className="text-[11px] text-slate-300">
                     {aiInsights.monthOverMonth.percentChange === null
                       ? "New spending this month"
-                      : `${Math.abs(aiInsights.monthOverMonth.percentChange)}% ${aiInsights.monthOverMonth.direction} month over month`}
+                      : <><span className="tabular-nums">{Math.abs(aiInsights.monthOverMonth.percentChange)}%</span> {aiInsights.monthOverMonth.direction} month over month</>}
                     {aiInsights.topSpendingCategory && (
-                      <> · Top: {aiInsights.topSpendingCategory.category} ({formatCurrency(aiInsights.topSpendingCategory.amount)})</>
+                      <> · Top: {aiInsights.topSpendingCategory.category} (<CurrencyAmount amount={aiInsights.topSpendingCategory.amount} />)</>
                     )}
                   </p>
                 </div>
@@ -413,12 +427,12 @@ export default function Dashboard() {
                 <div className="space-y-2">
                   {budgetWarnings.map((warning) => (
                     <p key={`budget-${warning.category}`} className="rounded-lg border border-amber-500/20 bg-[#181c27] p-2 text-[10px] text-amber-200">
-                      {warning.category} is over budget by {formatCurrency(warning.overBy)}.
+                      {warning.category} is over budget by <CurrencyAmount amount={warning.overBy} />.
                     </p>
                   ))}
                   {anomalies.map((anomaly) => (
-                    <p key={anomaly.transactionId} className="rounded-lg border border-rose-500/20 bg-[#181c27] p-2 text-[10px] text-rose-200">
-                      Unusually large: {anomaly.title} · {formatCurrency(anomaly.amount)} ({anomaly.category}).
+                    <p key={anomaly.transactionId} className="rounded-lg border border-amber-500/20 bg-[#181c27] p-2 text-[10px] text-amber-200">
+                      Unusually large: {anomaly.title} · <CurrencyAmount amount={anomaly.amount} /> ({anomaly.category}).
                     </p>
                   ))}
                 </div>
@@ -458,8 +472,8 @@ export default function Dashboard() {
                   </div>
 
                   <div className="flex items-center gap-4">
-                    <span className={`font-bold text-xs ${t.type === 'income' ? 'text-emerald-400' : 'text-rose-400'}`}>
-                      {t.type === 'income' ? '+' : '-'}₹{t.amount}
+                    <span className={`tabular-nums font-bold text-xs ${t.type === 'income' ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      {t.type === 'income' ? '+' : '-'}<CurrencyAmount amount={t.amount} />
                     </span>
                     <button
                       onClick={() => handleDelete(t._id)}

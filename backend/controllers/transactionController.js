@@ -225,6 +225,13 @@ exports.updateTransaction = async (req, res) => {
     updates.date = date;
   }
 
+  if (body.needsReview !== undefined) {
+    if (typeof body.needsReview !== "boolean") {
+      return res.status(400).json({ message: "needsReview must be a boolean" });
+    }
+    updates.needsReview = body.needsReview;
+  }
+
   if (Object.keys(updates).length === 0) {
     return res.status(400).json({ message: "At least one transaction field is required" });
   }
